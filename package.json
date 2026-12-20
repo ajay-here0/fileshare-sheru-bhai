@@ -1,0 +1,10 @@
+{
+  "name": "sheru_bhai",
+  "version": "1.0.0",
+  "type": "module",
+  "engines": { "node": ">=18.0.0" },
+  "scripts": {
+    "start:companion": "node companion/server.js",
+    "start:web": "node serve.js"
+  }
+}

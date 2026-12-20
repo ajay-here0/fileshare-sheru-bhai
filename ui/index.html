@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>sheru_bhai — Offline LAN File Sharing</title>
+  <link rel="manifest" href="../manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">SB</div>
+      <div>
+        <div class="brand-name">sheru_bhai</div>
+        <div class="brand-sub">Offline-first LAN Peer-to-Peer</div>
+      </div>
+    </div>
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-view="nearby">Nearby Devices</button>
+      <button class="nav-tab" data-view="select">Send Files</button>
+      <button class="nav-tab" data-view="transfer">Active Transfer</button>
+      <button class="nav-tab" data-view="history">History</button>
+    </nav>
+    <div class="status-pills">
+      <span id="conn-pill" class="pill pill-warn">Not Connected</span>
+      <span id="pwa-pill" class="pill pill-neutral">PWA: Caching…</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Screen A: Nearby Devices -->
+    <section id="view-nearby" class="view active">
+      <div class="section-header">
+        <div>
+          <h1>Nearby Devices</h1>
+          <p id="self-device-label" class="muted">Scanning your local network…</p>
+        </div>
+        <div class="header-actions">
+          <input id="peer-search" type="search" class="input" placeholder="Filter devices…" />
+          <button id="btn-refresh" class="btn btn-secondary">Refresh</button>
+          <button id="btn-open-manual" class="btn btn-primary">Pair Offline (Any Device)</button>
+        </div>
+      </div>
+      <div id="device-grid" class="device-grid"></div>
+    </section>
+
+    <!-- Screen B: File Selection -->
+    <section id="view-select" class="view">
+      <div class="section-header">
+        <div>
+          <button id="btn-back-nearby" class="btn-link">← Back to Nearby Devices</button>
+          <h1>Send Files</h1>
+          <p id="target-device-meta" class="muted">No device connected yet — you will be prompted to connect before sending.</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div id="dropzone" class="dropzone" tabindex="0">
+          <div class="strong">Drag &amp; drop files here</div>
+          <div class="muted">or click to browse files</div>
+          <input id="file-input" type="file" multiple class="hidden" />
+        </div>
+        <div id="file-list-wrap" class="hidden">
+          <div class="file-list-header">
+            <span id="file-summary" class="strong">0 files</span>
+            <button id="btn-clear-files" class="btn-link danger">Clear all</button>
+          </div>
+          <ul id="file-list" class="file-list"></ul>
+        </div>
+      </div>
+
+      <div class="panel config-panel">
+        <div class="config-row">
+          <div>
+            <label for="window-slider" class="strong">Sliding Window Capacity</label>
+            <div class="muted">Concurrent in-flight 512 KiB chunks (20–30)</div>
+          </div>
+          <div class="slider-wrap">
+            <input id="window-slider" type="range" min="20" max="30" step="1" value="25" />
+            <span id="window-readout" class="badge-blue">25 chunks (12.5 MiB)</span>
+          </div>
+        </div>
+        <div class="config-actions">
+          <button id="btn-start-send" class="btn btn-primary" disabled>Send File</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screen C: Transfer Progress -->
+    <section id="view-transfer" class="view">
+      <div class="section-header">
+        <div>
+          <h1>Transfer Progress</h1>
+          <p id="transfer-subtitle" class="muted">No active transfer</p>
+        </div>
+        <span id="transfer-conn-badge" class="pill pill-neutral">Idle</span>
+      </div>
+
+      <div id="transfer-empty" class="panel empty-state">
+        <p class="muted">Connect to a nearby device and select a file to start a direct transfer.</p>
+        <button id="btn-go-nearby" class="btn btn-primary">Browse Nearby Devices</button>
+      </div>
+
+      <div id="transfer-card" class="panel hidden">
+        <div class="transfer-top">
+          <div>
+            <div id="tx-file-name" class="tx-title">—</div>
+            <div id="tx-meta-line" class="muted">—</div>
+          </div>
+          <span id="tx-status-pill" class="pill pill-info">Preparing</span>
+        </div>
+
+        <div class="progress-bar"><div id="tx-progress-fill" class="progress-fill"></div></div>
+        <div class="progress-caption">
+          <span id="tx-progress-pct" class="strong">0%</span>
+          <span id="tx-bytes-ratio" class="muted">0 B / 0 B</span>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-box"><div class="metric-label">Goodput</div><div id="tx-speed" class="metric-value">0 MB/s</div></div>
+          <div class="metric-box"><div class="metric-label">ETA</div><div id="tx-eta" class="metric-value">--:--</div></div>
+          <div class="metric-box"><div class="metric-label">Active Window</div><div id="tx-window" class="metric-value">0 / 25</div></div>
+          <div class="metric-box"><div class="metric-label">Retransmissions</div><div id="tx-retries" class="metric-value">0</div></div>
+        </div>
+
+        <div class="window-viz-header">
+          <span class="strong">Sliding Window Slots</span>
+          <span id="tx-rto-label" class="muted">Adaptive RTO: —</span>
+        </div>
+        <div id="window-slots" class="window-slots"></div>
+
+        <div id="tx-hash-box" class="hash-box hidden">
+          <span class="strong">SHA-256 Verified:</span> <code id="tx-hash-value"></code>
+        </div>
+
+        <div class="transfer-controls">
+          <button id="btn-pause" class="btn btn-secondary">Pause</button>
+          <button id="btn-resume" class="btn btn-primary hidden">Resume</button>
+          <button id="btn-cancel" class="btn btn-danger">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screen E: Transfer History -->
+    <section id="view-history" class="view">
+      <div class="section-header">
+        <div>
+          <h1>Transfer History</h1>
+          <p class="muted">Stored locally in IndexedDB only.</p>
+        </div>
+        <button id="btn-clear-history" class="btn btn-secondary">Clear History</button>
+      </div>
+      <div class="panel table-wrap">
+        <table class="history-table">
+          <thead>
+            <tr><th>Direction</th><th>File</th><th>Size</th><th>Device</th><th>Status</th><th>Duration</th><th>Date</th></tr>
+          </thead>
+          <tbody id="history-tbody">
+            <tr><td colspan="7" class="muted center">No local transfer history yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Popup 1: Device Picker / No Device Found Modal (shown when sending while not connected) -->
+  <div id="device-picker-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h2 id="picker-title">Connect to a Device</h2>
+      <p id="picker-desc" class="muted"></p>
+      <div id="picker-device-list" class="picker-list"></div>
+      <div class="modal-actions">
+        <button id="btn-picker-close" class="btn btn-secondary">Close</button>
+        <button id="btn-picker-manual" class="btn btn-primary">Pair Offline (Code)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Popup 2: Receive Request Modal -->
+  <div id="receive-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h2>Incoming File Transfer</h2>
+      <dl class="modal-details">
+        <div><dt>From</dt><dd id="rx-sender-name">—</dd></div>
+        <div><dt>File</dt><dd id="rx-file-name">—</dd></div>
+        <div><dt>Size</dt><dd id="rx-file-size">—</dd></div>
+        <div><dt>Type</dt><dd id="rx-file-type">—</dd></div>
+      </dl>
+      <div class="modal-actions">
+        <button id="btn-reject-rx" class="btn btn-secondary">Reject</button>
+        <button id="btn-accept-rx" class="btn btn-primary">Accept &amp; Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Popup 3: Zero-npm Offline Manual Pairing Modal (works on any device without a server) -->
+  <div id="manual-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <h2>Direct Offline Pairing (No npm Required)</h2>
+      <p class="muted">Connect two devices on the same Wi-Fi directly by exchanging a one-time pairing code.</p>
+
+      <div class="manual-steps">
+        <div class="manual-box">
+          <div class="strong">Device A (Sender): Step 1</div>
+          <button id="btn-create-offer" class="btn btn-primary">Generate Offer Code</button>
+          <textarea id="manual-local-code" class="code-box" rows="3" readonly placeholder="Your pairing code appears here…"></textarea>
+        </div>
+
+        <div class="manual-box">
+          <div class="strong">Paste Code from Other Device</div>
+          <textarea id="manual-remote-code" class="code-box" rows="3" placeholder="Paste Offer (on Receiver) or Answer (on Sender)…"></textarea>
+          <button id="btn-apply-remote" class="btn btn-secondary">Connect / Generate Answer</button>
+        </div>
+      </div>
+
+      <div id="manual-status" class="muted"></div>
+      <div class="modal-actions">
+        <button id="btn-manual-close" class="btn btn-secondary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
