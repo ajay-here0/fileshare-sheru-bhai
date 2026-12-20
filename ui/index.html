@@ -3,55 +3,68 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>sheru_bhai — Offline LAN File Sharing</title>
+  <title>fileshare(sheru_bhai) — Peer-to-Peer File Sharing</title>
   <link rel="manifest" href="../manifest.webmanifest" />
   <link rel="stylesheet" href="./styles.css" />
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <div class="logo">SB</div>
       <div>
-        <div class="brand-name">sheru_bhai</div>
-        <div class="brand-sub">Offline-first LAN Peer-to-Peer</div>
+        <div class="brand-name">fileshare(sheru_bhai)</div>
+        <div class="brand-sub">Direct Peer-to-Peer File Transfer</div>
       </div>
     </div>
     <nav class="nav-tabs">
-      <button class="nav-tab active" data-view="nearby">Nearby Devices</button>
+      <button class="nav-tab active" data-view="nearby">Connect Device</button>
       <button class="nav-tab" data-view="select">Send Files</button>
       <button class="nav-tab" data-view="transfer">Active Transfer</button>
       <button class="nav-tab" data-view="history">History</button>
     </nav>
     <div class="status-pills">
       <span id="conn-pill" class="pill pill-warn">Not Connected</span>
-      <span id="pwa-pill" class="pill pill-neutral">PWA: Caching…</span>
+      <span id="pwa-pill" class="pill pill-neutral">PWA: Ready</span>
     </div>
   </header>
 
   <main class="container">
-    <!-- Screen A: Nearby Devices -->
+    <!-- Screen A: Connect Device (6-Digit Code) -->
     <section id="view-nearby" class="view active">
       <div class="section-header">
         <div>
-          <h1>Nearby Devices</h1>
-          <p id="self-device-label" class="muted">Scanning your local network…</p>
-        </div>
-        <div class="header-actions">
-          <input id="peer-search" type="search" class="input" placeholder="Filter devices…" />
-          <button id="btn-refresh" class="btn btn-secondary">Refresh</button>
-          <button id="btn-open-manual" class="btn btn-primary">Pair Offline (Any Device)</button>
+          <h1>Connect a Device</h1>
+          <p id="self-device-label" class="muted">Starting peer session…</p>
         </div>
       </div>
-      <div id="device-grid" class="device-grid"></div>
+
+      <div class="device-grid">
+        <div class="panel">
+          <div class="muted">Your 6-Digit Code (share with the other device)</div>
+          <div id="my-code" class="big-code">------</div>
+          <button id="btn-copy-code" class="btn btn-secondary">Copy Code</button>
+        </div>
+
+        <div class="panel">
+          <div class="strong">Enter Other Device's 6-Digit Code</div>
+          <p class="muted">Open this site on your phone or laptop and type its 6-digit code below.</p>
+          <div class="code-input-row">
+            <input id="remote-code-input" type="text" inputmode="numeric" maxlength="6" class="input code-input" placeholder="e.g. 482913" />
+            <button id="btn-connect-code" class="btn btn-primary">Connect</button>
+          </div>
+          <p id="connect-msg" class="muted" style="margin-top:10px;"></p>
+        </div>
+      </div>
     </section>
 
     <!-- Screen B: File Selection -->
     <section id="view-select" class="view">
       <div class="section-header">
         <div>
-          <button id="btn-back-nearby" class="btn-link">← Back to Nearby Devices</button>
+          <button id="btn-back-nearby" class="btn-link">← Back to Connect Device</button>
           <h1>Send Files</h1>
-          <p id="target-device-meta" class="muted">No device connected yet — you will be prompted to connect before sending.</p>
+          <p id="target-device-meta" class="muted">Not connected to any device yet.</p>
         </div>
       </div>
 
@@ -98,8 +111,8 @@
       </div>
 
       <div id="transfer-empty" class="panel empty-state">
-        <p class="muted">Connect to a nearby device and select a file to start a direct transfer.</p>
-        <button id="btn-go-nearby" class="btn btn-primary">Browse Nearby Devices</button>
+        <p class="muted">Connect a device and select a file to start a direct transfer.</p>
+        <button id="btn-go-nearby" class="btn btn-primary">Connect Device</button>
       </div>
 
       <div id="transfer-card" class="panel hidden">
@@ -164,15 +177,18 @@
     </section>
   </main>
 
-  <!-- Popup 1: Device Picker / No Device Found Modal (shown when sending while not connected) -->
-  <div id="device-picker-modal" class="modal-backdrop hidden">
+  <!-- Popup 1: Not Connected / Enter 6-Digit Code Modal -->
+  <div id="not-connected-modal" class="modal-backdrop hidden">
     <div class="modal-card">
-      <h2 id="picker-title">Connect to a Device</h2>
-      <p id="picker-desc" class="muted"></p>
-      <div id="picker-device-list" class="picker-list"></div>
+      <h2>No Device Connected</h2>
+      <p class="muted">No device is connected yet. Enter the other device's 6-digit code below to connect and send:</p>
+      <div class="code-input-row" style="margin: 14px 0;">
+        <input id="modal-code-input" type="text" inputmode="numeric" maxlength="6" class="input code-input" placeholder="6-digit code" />
+        <button id="btn-modal-connect" class="btn btn-primary">Connect &amp; Send</button>
+      </div>
+      <p id="modal-connect-msg" class="muted"></p>
       <div class="modal-actions">
-        <button id="btn-picker-close" class="btn btn-secondary">Close</button>
-        <button id="btn-picker-manual" class="btn btn-primary">Pair Offline (Code)</button>
+        <button id="btn-modal-close" class="btn btn-secondary">Close</button>
       </div>
     </div>
   </div>
@@ -190,33 +206,6 @@
       <div class="modal-actions">
         <button id="btn-reject-rx" class="btn btn-secondary">Reject</button>
         <button id="btn-accept-rx" class="btn btn-primary">Accept &amp; Save</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Popup 3: Zero-npm Offline Manual Pairing Modal (works on any device without a server) -->
-  <div id="manual-modal" class="modal-backdrop hidden">
-    <div class="modal-card modal-wide">
-      <h2>Direct Offline Pairing (No npm Required)</h2>
-      <p class="muted">Connect two devices on the same Wi-Fi directly by exchanging a one-time pairing code.</p>
-
-      <div class="manual-steps">
-        <div class="manual-box">
-          <div class="strong">Device A (Sender): Step 1</div>
-          <button id="btn-create-offer" class="btn btn-primary">Generate Offer Code</button>
-          <textarea id="manual-local-code" class="code-box" rows="3" readonly placeholder="Your pairing code appears here…"></textarea>
-        </div>
-
-        <div class="manual-box">
-          <div class="strong">Paste Code from Other Device</div>
-          <textarea id="manual-remote-code" class="code-box" rows="3" placeholder="Paste Offer (on Receiver) or Answer (on Sender)…"></textarea>
-          <button id="btn-apply-remote" class="btn btn-secondary">Connect / Generate Answer</button>
-        </div>
-      </div>
-
-      <div id="manual-status" class="muted"></div>
-      <div class="modal-actions">
-        <button id="btn-manual-close" class="btn btn-secondary">Close</button>
       </div>
     </div>
   </div>

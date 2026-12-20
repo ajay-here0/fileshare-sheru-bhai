@@ -7,19 +7,36 @@ import {
   listHistoryEntries,
   clearHistoryEntries,
 } from '../engine/storage.js';
-import { DiscoveryClient } from './discoveryClient.js';
-import { PeerSession } from './peerManager.js';
+
+const PEER_PREFIX = 'sherubhai-';
+const HIGH_WATER = 8 * 1024 * 1024;
+
+function detectDeviceLabel() {
+  const ua = navigator.userAgent || '';
+  if (/Android/i.test(ua)) return 'Android Phone';
+  if (/iPhone|iPad/i.test(ua)) return 'iPhone / iPad';
+  if (/Windows/i.test(ua)) return 'Windows Laptop';
+  if (/Mac/i.test(ua)) return 'Mac';
+  if (/Linux/i.test(ua)) return 'Linux Laptop';
+  return 'Device';
+}
+
+function generateSixDigitCode() {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
 
 const state = {
-  peers: [],
-  connectedPeer: null,
+  myCode: generateSixDigitCode(),
+  myLabel: detectDeviceLabel(),
+  peer: null,
+  conn: null,
+  connectedPeerName: null,
   selectedFiles: [],
   windowSize: 25,
-  activeSession: null,
   activeSender: null,
   activeReceiver: null,
   pendingOffer: null,
-  pendingAutoSendAfterConnect: false,
+  autoSendOnConnect: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -43,19 +60,23 @@ function fmtTime(sec) {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-function isPeerConnected() {
-  return Boolean(state.connectedPeer && state.activeSession?.channel?.readyState === 'open');
+function isConnected() {
+  return Boolean(state.conn && state.conn.open);
 }
 
-function updateConnectionBadge() {
-  if (isPeerConnected()) {
-    $('conn-pill').textContent = `Connected: ${state.connectedPeer.deviceName}`;
+function updateConnUI() {
+  if (isConnected()) {
+    $('conn-pill').textContent = `Connected: ${state.connectedPeerName}`;
     $('conn-pill').className = 'pill pill-ok';
-    $('target-device-meta').textContent = `Connected to ${state.connectedPeer.deviceName} — ready to send directly.`;
+    $('target-device-meta').textContent = `Connected to ${state.connectedPeerName} — ready to send directly.`;
+    $('transfer-conn-badge').textContent = 'Direct WebRTC';
+    $('transfer-conn-badge').className = 'pill pill-ok';
   } else {
     $('conn-pill').textContent = 'Not Connected';
     $('conn-pill').className = 'pill pill-warn';
-    $('target-device-meta').textContent = 'Not connected to any device yet — clicking Send will check nearby devices.';
+    $('target-device-meta').textContent = 'No device connected yet — you will be asked to connect before sending.';
+    $('transfer-conn-badge').textContent = 'Disconnected';
+    $('transfer-conn-badge').className = 'pill pill-neutral';
   }
 }
 
@@ -69,148 +90,154 @@ function switchView(name) {
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('../sw.js')
     .then(() => { $('pwa-pill').textContent = 'PWA: Offline Ready'; $('pwa-pill').className = 'pill pill-ok'; })
-    .catch(() => { $('pwa-pill').textContent = 'PWA: Local Mode'; });
+    .catch(() => {});
 }
 
-// Start zero-npm discovery
-const discovery = new DiscoveryClient();
-discovery.addEventListener('self', (e) => {
-  $('self-device-label').textContent = `This device: ${e.detail.deviceName} (${e.detail.deviceType})`;
-});
-discovery.addEventListener('peers', (e) => {
-  state.peers = e.detail || [];
-  renderPeers();
-});
-
-discovery.addEventListener('signal', async (e) => {
-  const { fromDeviceId, fromDeviceName, payload } = e.detail;
-  if (!payload) return;
-
-  if (payload.kind === 'connect-request') {
-    const peer = { deviceId: fromDeviceId, deviceName: fromDeviceName || fromDeviceId };
-    setupPeerSession(peer);
-    discovery.sendSignal(fromDeviceId, { kind: 'connect-accepted' });
-  } else if (payload.kind === 'connect-accepted' && state.activeSession?.peerId === fromDeviceId) {
-    await state.activeSession.createOfferAndChannel();
-  } else if (state.activeSession?.peerId === fromDeviceId) {
-    await state.activeSession.handleSignal(payload);
-  }
-});
-
-discovery.start();
-
-function setupPeerSession(peer) {
-  state.activeSession?.close();
-  state.connectedPeer = peer;
-
-  const session = new PeerSession({
-    peerId: peer.deviceId,
-    sendSignal: (id, p) => discovery.sendSignal(id, p),
-  });
-  state.activeSession = session;
-
-  session.addEventListener('open', () => {
-    updateConnectionBadge();
-    $('transfer-conn-badge').textContent = 'Direct WebRTC';
-    $('transfer-conn-badge').className = 'pill pill-ok';
-    $('manual-modal').classList.add('hidden');
-    $('device-picker-modal').classList.add('hidden');
-
-    if (state.pendingAutoSendAfterConnect && state.selectedFiles.length > 0) {
-      state.pendingAutoSendAfterConnect = false;
-      sendFileOfferOverChannel(state.selectedFiles[0]);
-    }
-  });
-
-  session.addEventListener('buffer-low', () => state.activeSender?.notifyBufferLow());
-
-  session.addEventListener('control', (e) => {
-    const msg = e.detail;
-    if (msg.type === 'FILE_OFFER') {
-      state.pendingOffer = msg;
-      $('rx-sender-name').textContent = state.connectedPeer?.deviceName || 'Nearby Device';
-      $('rx-file-name').textContent = msg.fileName;
-      $('rx-file-size').textContent = fmtBytes(msg.fileSize);
-      $('rx-file-type').textContent = msg.fileType || 'Unknown';
-      $('receive-modal').classList.remove('hidden');
-      return;
-    }
-    if (msg.type === 'FILE_ACCEPTED' && state.activeSender?.transferId === msg.transferId) {
-      state.activeSender.start().catch(() => {});
-      return;
-    }
-    if (msg.type === 'FILE_REJECTED' && state.activeSender?.transferId === msg.transferId) {
-      state.activeSender.cancel('Rejected by receiver');
-      return;
-    }
-    state.activeSender?.handleControlMessage(msg);
-    state.activeReceiver?.handleControlMessage(msg);
-  });
-
-  session.addEventListener('binary', (e) => {
-    state.activeReceiver?.handleBinaryFrame(e.detail);
-  });
-
-  session.pc.onconnectionstatechange = () => {
-    if (['disconnected', 'failed', 'closed'].includes(session.pc.connectionState)) {
-      state.connectedPeer = null;
-      updateConnectionBadge();
-    }
-  };
-}
-
-function connectToPeer(peer, autoSend = false) {
-  state.pendingAutoSendAfterConnect = autoSend;
-  setupPeerSession(peer);
-  $('conn-pill').textContent = `Connecting to ${peer.deviceName}…`;
-  $('conn-pill').className = 'pill pill-info';
-  discovery.sendSignal(peer.deviceId, { kind: 'connect-request' });
-}
-
-// Screen A: Nearby Devices
-function renderPeers() {
-  const q = ($('peer-search').value || '').toLowerCase();
-  const list = state.peers.filter(
-    (p) => !q || p.deviceName.toLowerCase().includes(q) || (p.deviceType || '').toLowerCase().includes(q)
-  );
-  $('device-grid').innerHTML = '';
-
-  if (list.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'panel empty-state';
-    empty.style.gridColumn = '1 / -1';
-    empty.innerHTML = `
-      <div class="strong">No devices found on this network yet</div>
-      <p class="muted">Open sheru_bhai on another device on the same Wi-Fi, or click <strong>Pair Offline (Any Device)</strong> to connect directly with zero npm.</p>
-    `;
-    $('device-grid').appendChild(empty);
+// Initialize PeerJS with short 6-digit code
+function initPeer() {
+  if (typeof window.Peer === 'undefined') {
+    $('self-device-label').textContent = 'Could not load PeerJS signaling library. Check internet connection for initial handshake.';
     return;
   }
 
-  for (const peer of list) {
-    const card = document.createElement('div');
-    const connected = isPeerConnected() && state.connectedPeer.deviceId === peer.deviceId;
-    card.className = 'device-card';
-    card.innerHTML = `
-      <div class="device-card-top">
-        <div><div class="strong"></div><div class="muted">${peer.deviceType || 'Device'}</div></div>
-        <span class="pill ${connected ? 'pill-ok' : 'pill-info'}">${connected ? 'Connected' : 'Available'}</span>
-      </div>
-      <div class="muted">${peer.connection || 'Local Wi-Fi'}</div>
-      <button class="btn btn-primary">${connected ? 'Send Files' : 'Connect & Send'}</button>
-    `;
-    card.querySelector('.strong').textContent = peer.deviceName;
-    card.querySelector('button').onclick = () => {
-      if (!connected) connectToPeer(peer, false);
-      switchView('select');
-    };
-    $('device-grid').appendChild(card);
-  }
-}
-renderPeers();
-updateConnectionBadge();
+  const peer = new window.Peer(`${PEER_PREFIX}${state.myCode}`);
+  state.peer = peer;
 
-// Screen B: File Selection + Connection Check Before Sending
+  peer.on('open', () => {
+    $('my-code').textContent = state.myCode;
+    $('self-device-label').textContent = `This device: ${state.myLabel} · Ready to connect`;
+  });
+
+  peer.on('connection', (conn) => {
+    attachConnection(conn);
+  });
+
+  peer.on('error', (err) => {
+    if (err.type === 'unavailable-id') {
+      state.myCode = generateSixDigitCode();
+      initPeer();
+      return;
+    }
+    const text = err.type === 'peer-unavailable'
+      ? 'No device found with that 6-digit code.'
+      : `Connection error: ${err.message}`;
+    $('connect-msg').textContent = text;
+    $('modal-connect-msg').textContent = text;
+  });
+}
+
+function connectBySixDigitCode(rawCode, autoSend = false) {
+  const code = String(rawCode || '').replace(/\D/g, '');
+  if (code.length !== 6) {
+    const msg = 'Please enter a valid 6-digit code.';
+    $('connect-msg').textContent = msg;
+    $('modal-connect-msg').textContent = msg;
+    return;
+  }
+  if (code === state.myCode) {
+    const msg = 'That is your own device code. Enter the other device’s code.';
+    $('connect-msg').textContent = msg;
+    $('modal-connect-msg').textContent = msg;
+    return;
+  }
+
+  state.autoSendOnConnect = autoSend;
+  $('connect-msg').textContent = `Connecting to ${code}…`;
+  $('modal-connect-msg').textContent = `Connecting to ${code}…`;
+
+  const conn = state.peer.connect(`${PEER_PREFIX}${code}`, {
+    serialization: 'raw',
+    metadata: { name: `${state.myLabel} (${state.myCode})` },
+  });
+  attachConnection(conn, `Device ${code}`);
+}
+
+function attachConnection(conn, fallbackName = 'Remote Device') {
+  if (state.conn && state.conn !== conn) {
+    try { state.conn.close(); } catch {}
+  }
+  state.conn = conn;
+  state.connectedPeerName = conn.metadata?.name || fallbackName;
+
+  conn.on('open', () => {
+    const dc = conn.dataChannel;
+    if (dc) {
+      dc.binaryType = 'arraybuffer';
+      dc.bufferedAmountLowThreshold = 2 * 1024 * 1024;
+      dc.onbufferedamountlow = () => state.activeSender?.notifyBufferLow();
+    }
+    // Exchange device name
+    conn.send(JSON.stringify({ type: 'HELLO', name: `${state.myLabel} (${state.myCode})` }));
+
+    $('connect-msg').textContent = `Connected to ${state.connectedPeerName}!`;
+    $('modal-connect-msg').textContent = '';
+    $('not-connected-modal').classList.add('hidden');
+    updateConnUI();
+
+    if (state.autoSendOnConnect && state.selectedFiles.length > 0) {
+      state.autoSendOnConnect = false;
+      sendFileOffer(state.selectedFiles[0]);
+    } else {
+      switchView('select');
+    }
+  });
+
+  conn.on('data', async (data) => {
+    if (typeof data === 'string') {
+      let msg;
+      try { msg = JSON.parse(data); } catch { return; }
+      if (msg.type === 'HELLO') {
+        state.connectedPeerName = msg.name;
+        updateConnUI();
+        return;
+      }
+      if (msg.type === 'FILE_OFFER') {
+        state.pendingOffer = msg;
+        $('rx-sender-name').textContent = state.connectedPeerName;
+        $('rx-file-name').textContent = msg.fileName;
+        $('rx-file-size').textContent = fmtBytes(msg.fileSize);
+        $('rx-file-type').textContent = msg.fileType || 'Unknown';
+        $('receive-modal').classList.remove('hidden');
+        return;
+      }
+      if (msg.type === 'FILE_ACCEPTED' && state.activeSender?.transferId === msg.transferId) {
+        state.activeSender.start().catch(() => {});
+        return;
+      }
+      if (msg.type === 'FILE_REJECTED' && state.activeSender?.transferId === msg.transferId) {
+        state.activeSender.cancel('Rejected by receiver');
+        return;
+      }
+      state.activeSender?.handleControlMessage(msg);
+      state.activeReceiver?.handleControlMessage(msg);
+    } else if (data instanceof ArrayBuffer) {
+      state.activeReceiver?.handleBinaryFrame(data);
+    } else if (data instanceof Blob) {
+      state.activeReceiver?.handleBinaryFrame(await data.arrayBuffer());
+    }
+  });
+
+  conn.on('close', () => {
+    state.conn = null;
+    state.connectedPeerName = null;
+    updateConnUI();
+  });
+}
+
+initPeer();
+updateConnUI();
+
+// Copy & Connect Buttons
+$('btn-copy-code').onclick = () => {
+  navigator.clipboard?.writeText(state.myCode);
+  $('btn-copy-code').textContent = 'Copied!';
+  setTimeout(() => ($('btn-copy-code').textContent = 'Copy Code'), 1500);
+};
+$('btn-connect-code').onclick = () => connectBySixDigitCode($('remote-code-input').value, false);
+$('btn-modal-connect').onclick = () => connectBySixDigitCode($('modal-code-input').value, true);
+$('btn-modal-close').onclick = () => $('not-connected-modal').classList.add('hidden');
+
+// File Selection
 function renderSelectedFiles() {
   $('file-list-wrap').classList.toggle('hidden', !state.selectedFiles.length);
   $('btn-start-send').disabled = !state.selectedFiles.length;
@@ -247,82 +274,44 @@ $('window-slider').oninput = () => {
   $('window-readout').textContent = `${state.windowSize} chunks (${((state.windowSize * DEFAULT_CHUNK_SIZE) / 1048576).toFixed(1)} MiB)`;
 };
 
-// STRICT CHECK: only send after a device is connected!
+// STRICT CHECK: only send if a device is connected; otherwise show popup
 $('btn-start-send').onclick = () => {
   if (!state.selectedFiles.length) return;
-
-  if (isPeerConnected()) {
-    sendFileOfferOverChannel(state.selectedFiles[0]);
+  if (!isConnected()) {
+    $('modal-code-input').value = '';
+    $('modal-connect-msg').textContent = '';
+    $('not-connected-modal').classList.remove('hidden');
     return;
   }
-
-  // Not connected yet -> show popup with available devices OR "No device found to send"
-  openDevicePickerModal();
+  sendFileOffer(state.selectedFiles[0]);
 };
 
-function openDevicePickerModal() {
-  const listEl = $('picker-device-list');
-  listEl.innerHTML = '';
-
-  if (state.peers.length === 0) {
-    $('picker-title').textContent = 'No device found to send';
-    $('picker-desc').textContent = 'No other device running sheru_bhai was found on the same network. Open sheru_bhai on the receiving device or use Pair Offline (Code) below.';
-  } else {
-    $('picker-title').textContent = 'Select a Device to Connect & Send';
-    $('picker-desc').textContent = 'You are not connected to any device yet. Choose a device below to connect first:';
-    for (const peer of state.peers) {
-      const row = document.createElement('div');
-      row.className = 'picker-item';
-      row.innerHTML = `
-        <div><div class="strong"></div><div class="muted">${peer.deviceType || 'Device'} · ${peer.connection || 'Local Wi-Fi'}</div></div>
-        <button class="btn btn-primary">Connect & Send</button>
-      `;
-      row.querySelector('.strong').textContent = peer.deviceName;
-      row.querySelector('button').onclick = () => connectToPeer(peer, true);
-      listEl.appendChild(row);
-    }
-  }
-
-  $('device-picker-modal').classList.remove('hidden');
-}
-
-$('btn-picker-close').onclick = () => $('device-picker-modal').classList.add('hidden');
-$('btn-picker-manual').onclick = () => {
-  $('device-picker-modal').classList.add('hidden');
-  state.pendingAutoSendAfterConnect = true;
-  openManualPairModal();
-};
-
-// Send file over already-connected WebRTC DataChannel
-async function sendFileOfferOverChannel(file) {
-  if (!isPeerConnected()) return openDevicePickerModal();
+async function sendFileOffer(file) {
+  if (!isConnected()) return;
   const transferId = `tx-${Date.now()}`;
   const startedAt = Date.now();
-  const peerName = state.connectedPeer.deviceName;
+  const peerName = state.connectedPeerName;
 
   switchView('transfer');
-  $('transfer-conn-badge').textContent = 'Direct WebRTC';
-  $('transfer-conn-badge').className = 'pill pill-ok';
 
   const sender = new SlidingWindowSender({
     transferId,
     source: createBrowserFileSource(file),
     windowSize: state.windowSize,
-    sendBinary: (f) => state.activeSession.sendBinary(f),
-    sendControl: (m) => state.activeSession.sendControl(m),
-    canSend: () => state.activeSession.canSendBinary(),
+    sendBinary: (frame) => state.conn.send(frame),
+    sendControl: (msg) => state.conn.send(JSON.stringify(msg)),
+    canSend: () => isConnected() && (state.conn.dataChannel?.bufferedAmount ?? 0) < HIGH_WATER,
     onProgress: (s) => updateTransferUI(peerName, 'send', s),
   });
   state.activeSender = sender;
 
-  state.activeSession.sendControl({
+  state.conn.send(JSON.stringify({
     type: 'FILE_OFFER',
     transferId,
     fileName: file.name,
     fileSize: file.size,
     fileType: file.type || 'application/octet-stream',
-  });
-
+  }));
   updateTransferUI(peerName, 'send', { ...sender.getStats(), state: 'awaiting acceptance' });
 
   try {
@@ -337,8 +326,8 @@ async function sendFileOfferOverChannel(file) {
 
 // Receive Request Modal
 $('btn-reject-rx').onclick = () => {
-  if (state.pendingOffer && isPeerConnected()) {
-    state.activeSession.sendControl({ type: 'FILE_REJECTED', transferId: state.pendingOffer.transferId });
+  if (state.pendingOffer && isConnected()) {
+    state.conn.send(JSON.stringify({ type: 'FILE_REJECTED', transferId: state.pendingOffer.transferId }));
   }
   state.pendingOffer = null;
   $('receive-modal').classList.add('hidden');
@@ -346,7 +335,7 @@ $('btn-reject-rx').onclick = () => {
 
 $('btn-accept-rx').onclick = async () => {
   const offer = state.pendingOffer;
-  if (!offer || !isPeerConnected()) return;
+  if (!offer || !isConnected()) return;
   $('receive-modal').classList.add('hidden');
   state.pendingOffer = null;
 
@@ -357,18 +346,18 @@ $('btn-accept-rx').onclick = async () => {
 
   switchView('transfer');
   const startedAt = Date.now();
-  const peerName = state.connectedPeer.deviceName;
+  const peerName = state.connectedPeerName;
   const sink = await createReceiverSink({ fileName: offer.fileName, fileSize: offer.fileSize, fileHandle });
 
   const receiver = new SlidingWindowReceiver({
     transferId: offer.transferId,
     sink,
-    sendControl: (m) => state.activeSession.sendControl(m),
+    sendControl: (msg) => state.conn.send(JSON.stringify(msg)),
     onProgress: (s) => updateTransferUI(peerName, 'receive', s),
   });
   state.activeReceiver = receiver;
 
-  state.activeSession.sendControl({ type: 'FILE_ACCEPTED', transferId: offer.transferId });
+  state.conn.send(JSON.stringify({ type: 'FILE_ACCEPTED', transferId: offer.transferId }));
 
   try {
     await receiver.donePromise;
@@ -386,59 +375,6 @@ $('btn-accept-rx').onclick = async () => {
     state.activeReceiver = null;
   }
 };
-
-// Zero-npm Offline Manual Pairing (works on any device with zero server)
-function openManualPairModal() {
-  $('manual-local-code').value = '';
-  $('manual-remote-code').value = '';
-  $('manual-status').textContent = '';
-  $('manual-modal').classList.remove('hidden');
-}
-
-function waitForIceComplete(pc) {
-  return new Promise((resolve) => {
-    if (pc.iceGatheringState === 'complete') return resolve();
-    const check = () => { if (pc.iceGatheringState === 'complete') { pc.removeEventListener('icegatheringstatechange', check); resolve(); } };
-    pc.addEventListener('icegatheringstatechange', check);
-    setTimeout(resolve, 2000);
-  });
-}
-
-$('btn-create-offer').onclick = async () => {
-  setupPeerSession({ deviceId: 'manual-peer', deviceName: 'Paired Device' });
-  const pc = state.activeSession.pc;
-  state.activeSession._attachChannel(pc.createDataChannel('sheru-data', { ordered: false }));
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await waitForIceComplete(pc);
-  $('manual-local-code').value = btoa(JSON.stringify({ name: discovery.deviceName, sdp: pc.localDescription }));
-  $('manual-status').textContent = 'Copy this Offer Code to the other device, then paste its Answer Code below.';
-};
-
-$('btn-apply-remote').onclick = async () => {
-  try {
-    const data = JSON.parse(atob($('manual-remote-code').value.trim()));
-    if (data.sdp.type === 'offer') {
-      setupPeerSession({ deviceId: 'manual-peer', deviceName: data.name || 'Paired Device' });
-      const pc = state.activeSession.pc;
-      await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      await waitForIceComplete(pc);
-      $('manual-local-code').value = btoa(JSON.stringify({ name: discovery.deviceName, sdp: pc.localDescription }));
-      $('manual-status').textContent = 'Answer Code generated! Copy the top box back to the sender device to connect.';
-    } else if (data.sdp.type === 'answer' && state.activeSession) {
-      state.connectedPeer.deviceName = data.name || 'Paired Device';
-      await state.activeSession.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-      $('manual-status').textContent = 'Connecting directly over Wi-Fi…';
-    }
-  } catch {
-    $('manual-status').textContent = 'Invalid pairing code. Please copy the complete code.';
-  }
-};
-
-$('btn-open-manual').onclick = openManualPairModal;
-$('btn-manual-close').onclick = () => $('manual-modal').classList.add('hidden');
 
 // Transfer UI & History
 function updateTransferUI(peerName, direction, stats) {
@@ -502,5 +438,3 @@ $('btn-clear-history').onclick = async () => { await clearHistoryEntries(); rend
 document.querySelectorAll('.nav-tab').forEach((t) => (t.onclick = () => switchView(t.dataset.view)));
 $('btn-back-nearby').onclick = () => switchView('nearby');
 $('btn-go-nearby').onclick = () => switchView('nearby');
-$('peer-search').oninput = renderPeers;
-$('btn-refresh').onclick = () => discovery.refreshPeers();

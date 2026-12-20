@@ -1,11 +1,9 @@
-const CACHE_NAME = 'sheru-v2';
+const CACHE_NAME = 'sheru-v3';
 const CORE_ASSETS = [
   './manifest.webmanifest',
   './ui/index.html',
   './ui/styles.css',
   './ui/app.js',
-  './ui/discoveryClient.js',
-  './ui/peerManager.js',
   './engine/protocol.js',
   './engine/sha256.js',
   './engine/slidingWindow.js',
